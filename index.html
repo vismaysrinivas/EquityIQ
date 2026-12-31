@@ -151,8 +151,8 @@ $('resetappearance').onclick=()=>{save('ei_shade',50);save('ei_dullness',50);app
 for(let [id,key] of [['mode','ei_mode'],['accent','ei_accent'],['fontsize','ei_fontsize'],['defaulttab','ei_defaulttab'],['compact','ei_compact'],['privacy','ei_privacy'],['reduce','ei_reduce']])$(id).addEventListener('change',e=>{save(key,e.target.type==='checkbox'?e.target.checked:e.target.value);applyPrefs()});
 const getFinnhubKey=()=>localStorage.getItem('ei_finnhub_personal_key')||'';
 $('finnhubstatus').textContent=getFinnhubKey()?'Personal Finnhub key saved in this browser.':'No Finnhub key configured. Public price feed is active.';
-$('savefinnhub').onclick=()=>{const key=$('finnhubkey').value.trim();if(!key||key.length>250||/\s/.test(key)){$('finnhubstatus').textContent='Enter a valid Finnhub API key.';return}localStorage.setItem('ei_finnhub_personal_key',key);$('finnhubkey').value='';$('finnhubstatus').textContent='Key saved locally. Finnhub is now the data source.'};
-$('clearfinnhub').onclick=()=>{localStorage.removeItem('ei_finnhub_personal_key');$('finnhubkey').value='';$('finnhubstatus').textContent='Key removed from this browser. Public price feed is active.'};
+$('savefinnhub').onclick=()=>{const key=$('finnhubkey').value.trim();if(!key||key.length>250||/\s/.test(key)){$('finnhubstatus').textContent='Enter a valid Finnhub API key.';return}localStorage.setItem('ei_finnhub_personal_key',key);analystCache.clear();$('finnhubkey').value='';$('finnhubstatus').textContent='Key saved locally. Finnhub is now the data source.'};
+$('clearfinnhub').onclick=()=>{localStorage.removeItem('ei_finnhub_personal_key');analystCache.clear();$('finnhubkey').value='';$('finnhubstatus').textContent='Key removed from this browser. Public price feed is active.'};
 function safe(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 // No-account public market data. Yahoo chart is unofficial and reached via a third-party CORS proxy.
 const publicNames={ANT:'Anthropic, PBC',AAPL:'Apple',MSFT:'Microsoft',NVDA:'NVIDIA',GOOGL:'Alphabet',GOOG:'Alphabet',AMZN:'Amazon',META:'Meta Platforms',TSLA:'Tesla',CRM:'Salesforce',NFLX:'Netflix',AMD:'Advanced Micro Devices',INTC:'Intel',ORCL:'Oracle',ADBE:'Adobe',JPM:'JPMorgan Chase',BAC:'Bank of America',WMT:'Walmart',COST:'Costco',DIS:'Walt Disney',UBER:'Uber',PLTR:'Palantir',AVGO:'Broadcom','BRK.B':'Berkshire Hathaway',V:'Visa',MA:'Mastercard',KO:'Coca-Cola',PEP:'PepsiCo',IBM:'IBM',PYPL:'PayPal',SHOP:'Shopify',SPY:'SPDR S&P 500 ETF',QQQ:'Invesco QQQ ETF'};
@@ -212,7 +212,7 @@ function consensus(r,source){
 // Avoid downloading a full analysis page for every row in large lists.
 function requestRating(el,ticker,display){
  const load=()=>{el.textContent='Checking…';getAnalystConsensus(ticker).then(display)};
- if(analystCache.has(ticker))return load();
+ if(finnhubSnapshots[ticker]||analystCache.has(ticker))return load();
  const button=document.createElement('button');
  button.className='btn secondary small';
  button.textContent='Get rating';
@@ -223,15 +223,15 @@ async function fin(route,params={}){
  if(route==='search')return globalSearch(params.q);
  const international=/[.&]/.test(params.symbol||'');
  const key=getFinnhubKey();
- if(key&&!international){
+ if(key&&(!international||route==='stock/recommendation')){
   try{
    const allowed=['search','quote','stock/profile2','stock/metric','company-news','stock/recommendation'];
    if(!allowed.includes(route))throw Error('Unsupported Finnhub endpoint.');
    const url=new URL('https://finnhub.io/api/v1/'+route);
    for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
-   url.searchParams.set('token',key);
+
    let response;
-   try{response=await fetch(url,{signal:AbortSignal.timeout(12000),cache:'no-store'})}
+   try{response=await fetch(url,{headers:{'X-Finnhub-Token':key},signal:AbortSignal.timeout(12000),cache:'no-store'})}
    catch{throw Error('Unable to reach Finnhub. Check your connection or browser restrictions.')}
    if(response.status===401||response.status===403)throw Error('Finnhub rejected this key or endpoint. Check the key and plan.');
    if(response.status===429)throw Error('Finnhub request limit reached. Try again later.');
@@ -261,23 +261,35 @@ async function fin(route,params={}){
  return {name:m.longName||m.shortName,exchange:m.fullExchangeName,currency:m.currency,source:"Yahoo Finance",c:price,pc:previous,d,dp:Number.isFinite(d)?100*d/previous:NaN,t:m.regularMarketTime||0};
 }
 
+const finnhubSnapshots={"TM":{"symbol":"7203.T","period":"2026-12-01","strongBuy":7,"buy":13,"hold":6,"sell":0,"strongSell":0},"AAPL":{"symbol":"AAPL","period":"2026-12-01","strongBuy":12,"buy":21,"hold":13,"sell":3,"strongSell":2},"MSFT":{"symbol":"MSFT","period":"2026-12-01","strongBuy":22,"buy":40,"hold":2,"sell":0,"strongSell":0},"NVDA":{"symbol":"NVDA","period":"2026-12-01","strongBuy":21,"buy":37,"hold":11,"sell":1,"strongSell":1},"AMZN":{"symbol":"AMZN","period":"2026-12-01","strongBuy":19,"buy":47,"hold":4,"sell":0,"strongSell":0},"TSLA":{"symbol":"TSLA","period":"2026-12-01","strongBuy":9,"buy":21,"hold":23,"sell":1,"strongSell":0},"GOOGL":{"symbol":"GOOGL","period":"2026-12-01","strongBuy":20,"buy":39,"hold":9,"sell":0,"strongSell":0},"META":{"symbol":"META","period":"2026-12-01","strongBuy":20,"buy":40,"hold":7,"sell":1,"strongSell":0},"7203.T":{"symbol":"7203.T","period":"2026-12-01","strongBuy":7,"buy":13,"hold":6,"sell":0,"strongSell":0}};
+function finnhubRating(ticker,row,saved=false){
+ if(!row)return;
+ const linked=ticker==='TM'&&row.symbol==='7203.T';
+ if(row.symbol!==ticker&&!linked)return;
+ const source='Finnhub'+(saved?' snapshot':'')+(linked?' · Toyota Tokyo listing (7203.T), not ADR-specific':'');
+ return consensus(row,source);
+}
 const analystCache=new Map(),analystPending=new Map();
 async function getAnalystConsensus(ticker){
  ticker=normalizeTicker(String(ticker||''));
  if(analystCache.has(ticker))return analystCache.get(ticker);
  if(analystPending.has(ticker))return analystPending.get(ticker);
  const task=(async()=>{
-  if(getFinnhubKey()&&!/[.&]/.test(ticker)){
+  if(getFinnhubKey()){
    try{
     const data=await fin('stock/recommendation',{symbol:ticker});
-    const rating=consensus(data?.[0],'Finnhub');
-    if(rating)return rating;
+    const live=finnhubRating(ticker,data?.[0]);
+    if(live)return live;
    }catch{}
   }
+  const saved=finnhubSnapshots[ticker];
+  const snapshot=finnhubRating(ticker,saved,true);
+  if(snapshot&&Date.now()-Date.parse(saved.period)<62*86400000)return snapshot;
   try{
    const rating=consensus(await publicConsensus(ticker),'Yahoo Finance');
    if(rating)return rating;
   }catch{}
+  if(snapshot)return {label:'Historical only',detail:snapshot.label+' · '+snapshot.detail};
   return {label:'No verified consensus',detail:'Analyst counts are missing or could not be loaded for '+ticker+'.'};
  })();
  analystPending.set(ticker,task);const result=await task;analystPending.delete(ticker);if(["Buy","Sell","Hold"].includes(result.label))analystCache.set(ticker,result);return result;
